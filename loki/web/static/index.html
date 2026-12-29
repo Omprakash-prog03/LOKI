@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LOKI · Universal AI Assistant</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='26' fill='%2305070d' stroke='%2337e6c0' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='9' fill='%237a5cff'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="bg-glow" aria-hidden="true"></div>
+  <div class="scanlines" aria-hidden="true"></div>
+
+  <!-- ============================ BOOT / INITIALIZATION ============================ -->
+  <section id="boot" class="boot">
+    <div class="boot-inner">
+      <div class="boot-brand">
+        <div class="orb orb-lg" aria-hidden="true">
+          <span class="orb-core"></span>
+          <span class="orb-ring"></span>
+          <span class="orb-ring ring-2"></span>
+          <span class="orb-ring ring-3"></span>
+        </div>
+        <h1 class="wordmark">LOKI<span class="wordmark-dot">.</span></h1>
+        <p class="tagline">Universal AI discovery · automatic model initialization · local-first</p>
+
+        <div class="boot-meta">
+          <div class="meta-cell"><span>VERSION</span><strong id="boot-version">—</strong></div>
+          <div class="meta-cell"><span>SYSTEM</span><strong id="boot-os">—</strong></div>
+          <div class="meta-cell"><span>HARDWARE</span><strong id="boot-tier">—</strong></div>
+        </div>
+
+        <pre id="boot-status" class="boot-status">Establishing link…</pre>
+
+        <div class="boot-actions hidden" id="boot-actions">
+          <button id="boot-continue" class="btn primary">Enter LOKI</button>
+          <button id="boot-settings" class="btn ghost">AI System</button>
+          <button id="boot-retry" class="btn ghost">Re-run initialization</button>
+        </div>
+      </div>
+
+      <div class="boot-progress">
+        <div class="progress-head">
+          <div class="progress-label">INITIALIZATION SEQUENCE</div>
+          <div class="progress-value" id="boot-percent">0%</div>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="boot-fill"></div></div>
+        <ol class="steps" id="boot-steps"></ol>
+        <div class="boot-report hidden" id="boot-report"></div>
+        <div class="boot-guidance hidden" id="boot-guidance"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ MAIN INTERFACE ============================ -->
+  <div id="shell" class="shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <div class="orb orb-sm" aria-hidden="true"><span class="orb-core"></span><span class="orb-ring"></span></div>
+        <div>
+          <div class="brand-name">LOKI</div>
+          <div class="brand-version" id="brand-version">v2</div>
+        </div>
+      </div>
+
+      <nav class="nav" id="nav">
+        <button class="nav-item active" data-view="chat"><span class="nav-ico">◈</span>Chat</button>
+        <button class="nav-item" data-view="ai"><span class="nav-ico">◎</span>AI System</button>
+        <button class="nav-item" data-view="memory"><span class="nav-ico">❑</span>Memory</button>
+        <button class="nav-item" data-view="diagnostics"><span class="nav-ico">⌁</span>Diagnostics</button>
+        <button class="nav-item" data-view="activity"><span class="nav-ico">☰</span>Activity<span class="badge hidden" id="notif-badge">0</span></button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-pill" id="side-status"><span class="dot"></span><span>starting</span></div>
+        <div class="mini" id="side-model">no active model</div>
+        <div class="mini dim" id="side-ram">—</div>
+        <div class="mini dim" id="side-endpoint">—</div>
+        <button id="btn-shutdown" class="link danger">Shut down LOKI</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="crumbs" id="crumbs">CHAT</div>
+        <div class="topbar-right">
+          <label class="profile-picker">
+            <span>PROFILE</span>
+            <select id="profile-select">
+              <option value="lightweight">Lightweight</option>
+              <option value="balanced" selected>Balanced</option>
+              <option value="performance">Performance</option>
+            </select>
+          </label>
+          <div class="chip" id="chip-status">INITIALIZING</div>
+          <button id="btn-refresh" class="btn tiny">Refresh</button>
+        </div>
+      </header>
+
+      <div id="banners" class="banners"></div>
+
+      <!-- CHAT -->
+      <section class="view" id="view-chat">
+        <div class="chat-wrap">
+          <div class="chat-bar">
+            <select id="conversation-select" class="select grow" aria-label="Conversations">
+              <option value="">New conversation</option>
+            </select>
+            <button id="btn-new-chat" class="btn tiny">New</button>
+            <button id="btn-delete-chat" class="btn tiny danger-ghost">Delete</button>
+          </div>
+          <div class="messages" id="messages">
+            <div class="empty-state">
+              <div class="orb orb-md"><span class="orb-core"></span><span class="orb-ring"></span></div>
+              <h2>LOKI is listening</h2>
+              <p id="chat-empty-hint">Ask anything. LOKI uses the local model you selected — nothing leaves this machine.</p>
+            </div>
+          </div>
+          <form class="composer" id="composer">
+            <textarea id="composer-input" rows="1" placeholder="Message LOKI…  (Enter to send, Shift+Enter for a new line)"></textarea>
+            <button type="submit" id="btn-send" class="btn primary send">Send</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- AI SYSTEM -->
+      <section class="view hidden" id="view-ai">
+        <div class="grid ai-grid">
+          <div class="card span-2" id="card-active">
+            <div class="card-head"><h3>Active model</h3><span class="chip tiny" id="active-state">—</span></div>
+            <div class="card-body" id="active-body">No model initialised.</div>
+          </div>
+
+          <div class="card" id="card-profiles">
+            <div class="card-head"><h3>Operating profile</h3></div>
+            <div class="card-body" id="profile-cards"></div>
+          </div>
+
+          <div class="card" id="card-hardware">
+            <div class="card-head"><h3>Hardware</h3></div>
+            <div class="card-body" id="hardware-body">—</div>
+          </div>
+
+          <div class="card" id="card-resources">
+            <div class="card-head"><h3>Resources</h3><span class="chip tiny" id="pressure">—</span></div>
+            <div class="card-body" id="resources-body">—</div>
+          </div>
+
+          <div class="card span-2" id="card-providers">
+            <div class="card-head"><h3>Detected providers</h3>
+              <div class="head-actions">
+                <button id="btn-refresh-discovery" class="btn tiny">Refresh discovery</button>
+              </div>
+            </div>
+            <div class="card-body" id="providers-body">No providers discovered yet.</div>
+          </div>
+
+          <div class="card span-2" id="card-models">
+            <div class="card-head"><h3>Installed models</h3><span class="chip tiny" id="model-count">0</span></div>
+            <div class="card-body table-wrap" id="models-body">—</div>
+          </div>
+
+          <div class="card" id="card-cloud">
+            <div class="card-head"><h3>Cloud access</h3></div>
+            <div class="card-body" id="cloud-body">—</div>
+          </div>
+
+          <div class="card" id="card-endpoint">
+            <div class="card-head"><h3>Add OpenAI-compatible endpoint</h3></div>
+            <div class="card-body">
+              <form id="endpoint-form" class="stack">
+                <input class="input" name="label" placeholder="Label (e.g. Workstation vLLM)" />
+                <input class="input" name="endpoint" placeholder="http://127.0.0.1:8000" />
+                <input class="input" name="api_key" placeholder="API key (optional)" autocomplete="off" />
+                <button class="btn primary" type="submit">Connect endpoint</button>
+                <p class="hint">Remote (non-loopback) endpoints stay disabled until you grant cloud permission.</p>
+              </form>
+            </div>
+          </div>
+
+          <div class="card span-2" id="card-approvals">
+            <div class="card-head"><h3>Pending approvals</h3></div>
+            <div class="card-body" id="approvals-body">No pending approvals.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- MEMORY -->
+      <section class="view hidden" id="view-memory">
+        <div class="grid">
+          <div class="card span-2">
+            <div class="card-head"><h3>Memory</h3><span class="chip tiny" id="memory-count">0 items</span></div>
+            <div class="card-body">
+              <form id="memory-search" class="row">
+                <input class="input grow" id="memory-query" placeholder="Search memory…" />
+                <button class="btn tiny" type="submit">Search</button>
+              </form>
+              <div id="memory-list" class="list">—</div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>Remember something</h3></div>
+            <div class="card-body">
+              <form id="memory-form" class="stack">
+                <textarea class="input" name="content" rows="3" placeholder="A fact, preference or note LOKI should keep."></textarea>
+                <select class="input" name="kind">
+                  <option value="fact">Fact</option>
+                  <option value="preference">Preference</option>
+                  <option value="event">Event</option>
+                  <option value="note">Note</option>
+                </select>
+                <label class="range-label">Importance <span id="importance-value">0.60</span>
+                  <input type="range" name="importance" min="0" max="1" step="0.05" value="0.6" />
+                </label>
+                <button class="btn primary" type="submit">Store memory</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- DIAGNOSTICS -->
+      <section class="view hidden" id="view-diagnostics">
+        <div class="grid">
+          <div class="card span-2">
+            <div class="card-head"><h3>Startup diagnostics</h3>
+              <div class="head-actions">
+                <button id="btn-run-diagnostics" class="btn tiny">Run with live inference</button>
+              </div>
+            </div>
+            <div class="card-body">
+              <pre class="report" id="diagnostic-text">No report yet.</pre>
+            </div>
+          </div>
+          <div class="card span-2">
+            <div class="card-head"><h3>Checks</h3></div>
+            <div class="card-body" id="diagnostic-checks">—</div>
+          </div>
+          <div class="card span-2">
+            <div class="card-head"><h3>Runtime lifecycle</h3></div>
+            <div class="card-body" id="lifecycle-body">No initialization attempted.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ACTIVITY -->
+      <section class="view hidden" id="view-activity">
+        <div class="grid">
+          <div class="card">
+            <div class="card-head"><h3>Notifications</h3>
+              <div class="head-actions"><button id="btn-mark-read" class="btn tiny">Mark all read</button></div>
+            </div>
+            <div class="card-body" id="notifications-body">—</div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>Audit log</h3><span class="chip tiny" id="audit-chain">—</span></div>
+            <div class="card-body" id="audit-body">—</div>
+          </div>
+          <div class="card span-2">
+            <div class="card-head"><h3>Event stream</h3></div>
+            <div class="card-body" id="events-body">—</div>
+          </div>
+          <div class="card span-2">
+            <div class="card-head"><h3>Supervised processes</h3></div>
+            <div class="card-body" id="processes-body">—</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toasts" class="toasts"></div>
+  <script src="app.js"></script>
+</body>
+</html>

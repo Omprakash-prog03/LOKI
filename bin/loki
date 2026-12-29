@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# LOKI launcher: runs the local checkout without installing anything.
+#
+#   ./bin/loki                 start LOKI (opens the browser)
+#   ./bin/loki --no-browser    start without opening a browser
+#   ./bin/loki doctor          check the installation
+#   ./bin/loki diagnostics     print the diagnostics report
+#
+# Set LOKI_PYTHON to use a specific interpreter.
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ $SOURCE != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+REPO_ROOT="$(cd -P "$(dirname "$SOURCE")/.." >/dev/null 2>&1 && pwd)"
+
+PYTHON="${LOKI_PYTHON:-}"
+if [ -z "$PYTHON" ]; then
+  for candidate in python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      if "$candidate" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1; then
+        PYTHON="$candidate"
+        break
+      fi
+    fi
+  done
+fi
+
+if [ -z "$PYTHON" ]; then
+  echo "LOKI needs Python 3.9 or newer. Install it from https://www.python.org/downloads/ and run this again." >&2
+  exit 1
+fi
+
+export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
+exec "$PYTHON" -m loki "$@"
