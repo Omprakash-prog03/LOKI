@@ -85,6 +85,17 @@ The same instruction is printed on the installer's finish page and by
 The window never runs inference itself and holds no business logic: everything
 goes through the engine's API, exactly like the CLI.
 
+These are screenshots of the real window, rendered by the test harness on a
+machine with no AI model installed (Qt `offscreen` platform, so the native title
+bar and tray icon are not part of the capture):
+
+| | |
+|---|---|
+| ![Chat panel](screenshots/chat.png) | ![AI System panel](screenshots/ai-system.png) |
+| Chat, with an honest "no model" state | AI System: providers, models, hardware, live resources, downloads |
+| ![Startup screen](screenshots/startup.png) | ![Diagnostics](screenshots/diagnostics.png) |
+| Real initialization steps from the engine | The engine's diagnostics report |
+
 ---
 
 ## Terminal workflow
