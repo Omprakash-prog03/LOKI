@@ -123,6 +123,44 @@ DEFAULTS: Dict[str, Any] = {
         "port": 8765,
         "open_browser": True,
     },
+    "engine": {
+        # Loopback only.  0 means "let the OS pick" (the endpoint file records it).
+        "host": "127.0.0.1",
+        "port": 0,
+        "require_token": True,
+        "autostart": True,
+        "start_timeout_seconds": 60,
+        "idle_shutdown_minutes": 0,
+    },
+    "desktop": {
+        "minimize_to_tray": True,
+        "start_minimized": False,
+        "close_confirmation": True,
+        "launch_desktop_for_bare_loki": True,
+        "window": {
+            "width": 1280,
+            "height": 820,
+            "x": None,
+            "y": None,
+            "maximized": False,
+        },
+    },
+    "downloads": {
+        "enabled": True,
+        "require_consent": True,
+        # Hosts LOKI may fetch from.  Extending this list is a deliberate,
+        # visible configuration change, never something the application does on
+        # its own.
+        "allowed_hosts": [
+            "huggingface.co",
+            "cdn-lfs.huggingface.co",
+            "cas-bridge.xethub.hf.co",
+            "registry.ollama.ai",
+            "ollama.com",
+        ],
+        "max_bytes": 40 * 1024**3,
+        "concurrency": 1,
+    },
     "security": {
         "guardian_mode": "standard",
         "allow_cloud": False,

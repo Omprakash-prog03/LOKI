@@ -14,6 +14,7 @@ import urllib.parse
 from http import HTTPStatus
 from typing import Any, Callable, Dict, Iterator, List, Optional, Pattern, Tuple
 
+from ..core.resources import resource_snapshot
 from ..errors import CapabilityNotSupported, LokiError, ProviderError
 from ..logging_setup import get_logger
 from ..selection.selector import PROFILE_RULES, selection_preview
@@ -38,9 +39,13 @@ class LokiAPI:
         add = self._route
         add("GET", r"/api/health", "health")
         add("GET", r"/api/boot", "boot")
+        add("GET", r"/api/engine", "engine")
+        add("POST", r"/api/engine/shutdown", "engine_shutdown")
+        add("POST", r"/api/engine/restart-ai", "engine_restart_ai")
         add("GET", r"/api/status", "status")
         add("GET", r"/api/overview", "status")
         add("GET", r"/api/hardware", "hardware")
+        add("GET", r"/api/resources", "resources")
         add("GET", r"/api/providers", "providers")
         add("GET", r"/api/providers/(?P<provider>[a-zA-Z0-9_\-]+)", "provider_detail")
         add("POST", r"/api/providers/(?P<provider>[a-zA-Z0-9_\-]+)/start", "provider_start")
@@ -57,6 +62,14 @@ class LokiAPI:
         add("POST", r"/api/models/unload", "model_unload")
         add("GET", r"/api/discovery", "discovery")
         add("POST", r"/api/discovery/refresh", "discovery_refresh")
+        add("GET", r"/api/download/recommendations", "download_recommendations")
+        add("POST", r"/api/download/plan", "download_plan")
+        add("GET", r"/api/downloads", "downloads")
+        add("POST", r"/api/download", "download_start")
+        add("GET", r"/api/download/(?P<download_id>[a-zA-Z0-9_\-]+)", "download_status")
+        add("POST", r"/api/download/(?P<download_id>[a-zA-Z0-9_\-]+)/cancel", "download_cancel")
+        add("POST", r"/api/download/(?P<download_id>[a-zA-Z0-9_\-]+)/retry", "download_retry")
+        add("DELETE", r"/api/download/(?P<download_id>[a-zA-Z0-9_\-]+)", "download_cleanup")
         add("GET", r"/api/diagnostics", "diagnostics")
         add("POST", r"/api/diagnostics/run", "diagnostics_run")
         add("GET", r"/api/startup/report", "startup_report")
@@ -164,6 +177,74 @@ class LokiAPI:
             "version": self.app.status(include_models=False)["app"]["version"],
         }
 
+    def h_engine(self, **_: Any) -> Dict[str, Any]:
+        """Engine identity: what the desktop/CLI attach to (never the token)."""
+        import os
+
+        boot = self.app.startup.last_tracker.snapshot() if self.app.startup.last_tracker else {}
+        report = self.app.startup_report or {}
+        server = self.app.server
+        return {
+            "ok": True,
+            "name": "LOKI",
+            "pid": os.getpid(),
+            "version": __version__,
+            "started_at": getattr(self.app, "started_at", None),
+            "mode": getattr(self.app, "mode", "engine"),
+            "home": str(self.app.paths.root),
+            "host": getattr(server, "host", None),
+            "port": getattr(server, "port", None),
+            "token_required": bool(getattr(self.app, "api_token", "")),
+            "initialized": bool(report),
+            "initializing": bool(boot and not boot.get("complete")),
+            "progress": boot.get("progress", 0.0) if boot else 0.0,
+            "system_status": report.get("system_status"),
+            "model_ready": bool(report.get("model_ready")),
+            "model": (
+                self.app.runtime.active.key
+                if getattr(self.app, "runtime", None) and self.app.runtime.active
+                else None
+            ),
+        }
+
+    def h_engine_shutdown(self, **_: Any) -> Dict[str, Any]:
+        """Ask the engine to stop.  The response is sent before teardown begins."""
+        import threading
+
+        def stop_later() -> None:
+            import os
+            import time
+
+            time.sleep(0.25)
+            try:
+                self.app.shutdown()
+            finally:
+                # A detached engine process exits after teardown; an in-process
+                # host (tests, embedded use) keeps running without the services.
+                if getattr(self.app, "exit_process_on_shutdown", False):
+                    os._exit(0)
+
+        threading.Thread(target=stop_later, name="loki-engine-stop", daemon=True).start()
+        return {"ok": True, "stopping": True, "pid": __import__("os").getpid()}
+
+    def h_engine_restart_ai(self, **_: Any) -> Dict[str, Any]:
+        """Re-run discovery and model initialization without restarting the engine."""
+        report = self.app.discover(deep=False, use_cache=False)
+        outcome = self.app.initialize_model(report=report)
+        self.app.event_bus.publish(
+            "engine.restart_ai", {"ok": outcome.ok, "model": outcome.model, "reason": outcome.reason}
+        )
+        return {
+            "ok": outcome.ok,
+            "model": outcome.model,
+            "provider": outcome.provider,
+            "status": outcome.status,
+            "reason": outcome.reason,
+            "hint": outcome.hint,
+            "runtime": self.app.runtime.status() if self.app.runtime else {},
+            "resources": self._resources_payload(),
+        }
+
     def h_boot(self, **_: Any) -> Dict[str, Any]:
         """Lightweight boot-progress payload used by the first-launch screen."""
         tracker = self.app.startup.last_tracker
@@ -181,6 +262,23 @@ class LokiAPI:
 
     def h_status(self, **_: Any) -> Dict[str, Any]:
         return self.app.status(include_models=True)
+
+    def _resources_payload(self) -> Dict[str, Any]:
+        """Live memory/GPU/process numbers.  Never raises: unknown values are None."""
+        try:
+            runtime = getattr(self.app, "runtime", None)
+            extra = []
+            if runtime is not None and getattr(runtime, "active", None) is not None:
+                pid = getattr(runtime.active, "pid", None)
+                if pid:
+                    extra.append(int(pid))
+            return resource_snapshot(getattr(self.app, "hardware", None), extra_pids=extra)
+        except Exception:  # pragma: no cover - monitoring must never break the API
+            log.debug("resource sampling failed", exc_info=True)
+            return {"pressure": "unknown", "error": "resource sampling failed"}
+
+    def h_resources(self, **_: Any) -> Dict[str, Any]:
+        return {"resources": self._resources_payload()}
 
     def h_hardware(self, **_: Any) -> Dict[str, Any]:
         hardware = self.app.ensure_hardware()
@@ -359,6 +457,104 @@ class LokiAPI:
         }
         self.app.event_bus.publish("discovery.refreshed", payload["summary"])
         return payload
+
+    # ------------------------------------------------------------------ #
+    # model downloads (consent gated)
+    # ------------------------------------------------------------------ #
+    def _downloads(self) -> Any:
+        from ..download.manager import get_manager
+
+        runtime = getattr(self.app, "runtime", None)
+
+        def apply_model(model_id: str) -> Dict[str, Any]:
+            if runtime is None:
+                return {"ok": False, "reason": "runtime unavailable"}
+            report = self.app.discover(deep=False, use_cache=False)
+            model = next(
+                (m for m in report.registry.models if m.id == model_id or m.id.startswith(model_id)),
+                None,
+            )
+            if model is None and ":" in model_id:
+                model = next((m for m in report.registry.models if m.id == model_id.split(":")[0]), None)
+            if model is None:
+                return {"ok": False, "reason": "the downloaded model is not visible yet"}
+            outcome = runtime.switch_model(model.key)
+            return {
+                "ok": outcome.ok,
+                "model": outcome.model,
+                "provider": outcome.provider,
+                "reason": outcome.reason,
+                "hint": outcome.hint,
+            }
+
+        manager = get_manager(
+            self.app.paths,
+            self.app.config,
+            ollama_binary=None,
+            apply_model=apply_model,
+            discover=lambda: self.app.discover(deep=False, use_cache=False),
+        )
+        return manager
+
+    def h_download_recommendations(self, query: Dict[str, List[str]], **_: Any) -> Dict[str, Any]:
+        budget = None
+        report = getattr(self.app.discovery_engine, "last_report", None) if getattr(self.app, "discovery_engine", None) else None
+        if report is not None:
+            budget = report.hardware.inference_budget_bytes()
+        return self._downloads().recommendations(budget_bytes=budget)
+
+    def h_download_plan(self, body: Dict[str, Any], **_: Any) -> Dict[str, Any]:
+        model_id = str(body.get("model_id") or body.get("model") or "").strip()
+        if not model_id:
+            raise ValueError("model_id is required")
+        plan = self._downloads().plan(model_id)
+        return {"ok": True, "plan": plan.to_dict(), "consent_required": True}
+
+    def h_downloads(self, **_: Any) -> Dict[str, Any]:
+        manager = self._downloads()
+        return {"downloads": manager.jobs(), "enabled": manager.enabled}
+
+    def h_download_start(self, body: Dict[str, Any], **_: Any) -> Dict[str, Any]:
+        from ..download.manager import ConsentRequired, DownloadError
+
+        model_id = str(body.get("model_id") or body.get("model") or "").strip()
+        if not model_id:
+            raise ValueError("model_id is required")
+        consent = bool(body.get("consent") or body.get("confirmed"))
+        try:
+            job = self._downloads().start(
+                model_id,
+                consent=consent,
+                strategy=body.get("strategy"),
+                activate=bool(body.get("activate", True)),
+            )
+        except ConsentRequired as exc:
+            return {
+                "ok": False,
+                "error": exc.message,
+                "consent_required": True,
+                "plan": exc.plan,
+            }
+        except DownloadError as exc:
+            return {
+                "ok": False,
+                "error": exc.message,
+                "hint": exc.hint,
+                "code": exc.code,
+            }
+        return {"ok": True, "download": job}
+
+    def h_download_status(self, params: Dict[str, str], **_: Any) -> Dict[str, Any]:
+        return {"ok": True, "download": self._downloads().status(params["download_id"])}
+
+    def h_download_cancel(self, params: Dict[str, str], **_: Any) -> Dict[str, Any]:
+        return {"ok": True, "result": self._downloads().cancel(params["download_id"])}
+
+    def h_download_retry(self, params: Dict[str, str], **_: Any) -> Dict[str, Any]:
+        return {"ok": True, "download": self._downloads().retry(params["download_id"])}
+
+    def h_download_cleanup(self, params: Dict[str, str], **_: Any) -> Dict[str, Any]:
+        return {"ok": True, "result": self._downloads().cleanup(params["download_id"])}
 
     def h_diagnostics(self, **_: Any) -> Dict[str, Any]:
         if self.app.startup_report is None:
@@ -695,6 +891,7 @@ class EarlyLokiAPI:
         ("GET", "/api/startup/report"),
         ("GET", "/api/events"),
         ("GET", "/api/hardware"),
+        ("GET", "/api/resources"),
     }
 
     def __init__(self, app: Any) -> None:
@@ -717,6 +914,13 @@ class EarlyLokiAPI:
             return ("json", HTTPStatus.OK, self._boot())
         if method == "GET" and path in {"/api/status", "/api/startup/report"}:
             return ("json", HTTPStatus.OK, self._status())
+        if method == "GET" and path == "/api/resources":
+            from ..core.resources import resource_snapshot
+
+            try:
+                return ("json", HTTPStatus.OK, {"resources": resource_snapshot(self.app.hardware)})
+            except Exception:  # pragma: no cover - monitoring must never break boot
+                return ("json", HTTPStatus.OK, {"resources": {"pressure": "unknown"}})
         if method == "GET" and path == "/api/hardware":
             hardware = self.app.hardware
             return (

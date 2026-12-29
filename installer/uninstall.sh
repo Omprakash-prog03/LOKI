@@ -23,7 +23,7 @@ while [ $# -gt 0 ]; do
 done
 
 say()  { printf '%s\n' "$*"; }
-LOKI_HOME="${LOKI_HOME:-$HOME/.loki}"
+LOKI_HOME="${LOKI_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/loki}"
 
 # Stop a running LOKI (only if it is ours: identified by the pid file).
 PID_FILE="${LOKI_HOME}/run/loki.pid"

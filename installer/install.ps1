@@ -3,9 +3,15 @@
 #   powershell -ExecutionPolicy Bypass -File installer\install.ps1
 #       [-Prefix DIR] [-NoVenv] [-NoDoctor] [-NoPath]
 #
-# Installs LOKI (standard library only), creates a launcher in
+# Installs LOKI from a source checkout, creates a launcher in
 # %LOCALAPPDATA%\LOKI\bin, adds it to your user PATH and runs `loki doctor`.
 # It never downloads models, never installs AI runtimes and never deletes data.
+#
+# NOTE: this is the *source checkout* installer. For the packaged application
+# (native window + Start Menu entries + uninstaller) use the built installer:
+#   pwsh -File packaging\windows\build.ps1     -> dist\installer\LOKI-Setup.exe
+# The desktop window needs PySide6; install it with:
+#   pip install "loki-ai[desktop]"     (or: pip install PySide6-Essentials)
 
 [CmdletBinding()]
 param(
@@ -127,5 +133,5 @@ Say ""
 Say "LOKI is ready."
 Say "  Start it:  $Launcher"
 Say "  Or:        double-click $ShortcutPath"
-Say "  Data:      $env:LOCALAPPDATA\..\.loki (or %LOKI_HOME%)"
+Say "  Data:      $env:LOCALAPPDATA\LOKI (or %LOKI_HOME%)"
 Say "Uninstall:  powershell -ExecutionPolicy Bypass -File `"$PSScriptRoot\uninstall.ps1`"   (add -PurgeData to delete your data)"

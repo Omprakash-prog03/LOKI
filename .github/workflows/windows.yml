@@ -1,0 +1,140 @@
+name: Windows build
+
+# Builds and *tests* the real Windows artefacts:
+#   * the full test suite on windows-latest (Python 3.11 and 3.13)
+#   * LOKI.exe + loki.exe via PyInstaller
+#   * LOKI-Setup.exe via Inno Setup
+#   * a silent install, a CLI smoke test through the installed PATH entry,
+#     a silent uninstall, and a check that user data survived.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "loki/**"
+      - "tests/**"
+      - "packaging/**"
+      - "pyproject.toml"
+      - ".github/workflows/windows.yml"
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the desktop dependency (required for the Qt tests)
+        run: python -m pip install --upgrade pip PySide6-Essentials
+      - name: Run the full test suite
+        run: python -m unittest discover -s tests -t . -v
+
+  package:
+    name: Build and verify the installer
+    runs-on: windows-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "PySide6-Essentials>=6.5" "pyinstaller>=6.0"
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Build executables and installer
+        shell: pwsh
+        run: ./packaging/windows/build.ps1 -SkipTests
+
+      - name: Verify the frozen executables
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:LOKI_HOME = Join-Path $env:TEMP "loki-ci-frozen"
+          ./dist/LOKI/loki.exe version
+          if ($LASTEXITCODE -ne 0) { throw "loki.exe version failed" }
+          ./dist/LOKI/loki.exe doctor
+          if ($LASTEXITCODE -ne 0) { throw "loki.exe doctor failed" }
+          ./dist/LOKI/loki.exe start --wait 120
+          if ($LASTEXITCODE -ne 0) { throw "loki.exe start failed" }
+          $status = ./dist/LOKI/loki.exe status --json | ConvertFrom-Json
+          if (-not $status.engine.pid) { throw "no engine pid" }
+          if (-not $status.status.runtime) { throw "status payload is incomplete" }
+          ./dist/LOKI/loki.exe stop
+          if ($LASTEXITCODE -ne 0) { throw "loki.exe stop failed" }
+
+      - name: Silent install
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = "dist/installer/LOKI-Setup.exe"
+          if (-not (Test-Path $installer)) { throw "LOKI-Setup.exe was not built" }
+          Start-Process -FilePath $installer -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/TASKS=modifypath" -Wait
+          $app = Join-Path $env:LOCALAPPDATA "Programs\LOKI"
+          if (-not (Test-Path (Join-Path $app "LOKI.exe"))) { throw "LOKI.exe was not installed" }
+          if (-not (Test-Path (Join-Path $app "loki.exe"))) { throw "loki.exe was not installed" }
+          if (-not (Test-Path (Join-Path $app "docs\WINDOWS.md"))) { throw "docs were not installed" }
+          # Start Menu shortcut
+          $shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\LOKI\LOKI.lnk"
+          if (-not (Test-Path $shortcut)) { throw "Start Menu shortcut is missing" }
+          # PATH entry (user scope, added by the installer task)
+          $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+          if ($userPath -notlike "*$app*") { throw "the installer did not add LOKI to the user PATH" }
+
+      - name: Run the installed CLI on a fresh PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $app = Join-Path $env:LOCALAPPDATA "Programs\LOKI"
+          # A new process picks up the user PATH, exactly like a fresh terminal.
+          $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+          $env:LOKI_HOME = Join-Path $env:TEMP "loki-ci-installed"
+          loki version
+          if ($LASTEXITCODE -ne 0) { throw "loki version failed from PATH" }
+          loki status
+          if ($LASTEXITCODE -ne 3) { throw "loki status should exit 3 when no engine is running" }
+          loki start --wait 120
+          if ($LASTEXITCODE -ne 0) { throw "loki start failed from PATH" }
+          loki status
+          if ($LASTEXITCODE -ne 0) { throw "loki status failed from PATH" }
+          loki models
+          if ($LASTEXITCODE -ne 0) { throw "loki models failed" }
+          loki stop
+          if ($LASTEXITCODE -ne 0) { throw "loki stop failed" }
+          # leave a marker so the uninstall check can prove data is preserved
+          New-Item -ItemType Directory -Force -Path (Join-Path $env:LOKI_HOME "data") | Out-Null
+          Set-Content -Path (Join-Path $env:LOKI_HOME "data\user-marker.txt") -Value "keep me"
+
+      - name: Silent uninstall keeps user data
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $uninstaller = Join-Path $env:LOCALAPPDATA "Programs\LOKI\unins000.exe"
+          if (-not (Test-Path $uninstaller)) { throw "the uninstaller is missing" }
+          Start-Process -FilePath $uninstaller -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          Start-Sleep -Seconds 3
+          $app = Join-Path $env:LOCALAPPDATA "Programs\LOKI"
+          if (Test-Path (Join-Path $app "LOKI.exe")) { throw "LOKI.exe survived the uninstall" }
+          $marker = Join-Path $env:TEMP "loki-ci-installed\data\user-marker.txt"
+          if (-not (Test-Path $marker)) { throw "the uninstaller deleted user data without asking" }
+          $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+          if ($userPath -like "*$app*") { throw "the PATH entry was not removed" }
+
+      - name: Upload artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: LOKI-windows
+          path: |
+            dist/LOKI/**
+            dist/installer/LOKI-Setup.exe
+          if-no-files-found: error

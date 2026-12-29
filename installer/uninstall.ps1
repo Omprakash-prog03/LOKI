@@ -3,7 +3,7 @@
 #   powershell -ExecutionPolicy Bypass -File installer\uninstall.ps1
 #       [-Prefix DIR] [-PurgeData] [-Yes]
 #
-# By default your data ($env:LOKI_HOME or %LOCALAPPDATA%\..\.loki) is KEPT.
+# By default your data ($env:LOKI_HOME or %LOCALAPPDATA%\LOKI) is KEPT.
 # Deleting it requires -PurgeData and a typed confirmation (or -Yes).
 # Models and AI runtimes are never touched.
 
@@ -18,7 +18,7 @@ $ErrorActionPreference = "Stop"
 function Say([string]$Message) { Write-Host $Message }
 
 if (-not $Prefix) { $Prefix = Join-Path $env:LOCALAPPDATA "LOKI" }
-$LokiHome = if ($env:LOKI_HOME) { $env:LOKI_HOME } else { Join-Path $env:USERPROFILE ".loki" }
+$LokiHome = if ($env:LOKI_HOME) { $env:LOKI_HOME } else { Join-Path $env:LOCALAPPDATA "LOKI" }
 
 # Stop a running LOKI (identified by its pid file).
 $PidFile = Join-Path $LokiHome "run\loki.pid"

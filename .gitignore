@@ -9,8 +9,14 @@ dist/
 
 # Virtual environments
 .venv/
+.venv-build/
 venv/
 env/
+
+# Windows build artefacts (PyInstaller + Inno Setup)
+packaging/windows/*.spec.bak
+*.exe
+*.speedscope
 
 # Local LOKI state (never commit user data)
 .loki/

@@ -57,6 +57,8 @@ class LokiApplication:
         host: Optional[str] = None,
         port: Optional[int] = None,
         open_browser: Optional[bool] = None,
+        api_token: Optional[str] = None,
+        allowed_origins: Optional[List[str]] = None,
     ) -> None:
         self.paths = (paths or loki_paths()).ensure()
         self.config = config or get_config(self.paths)
@@ -88,6 +90,13 @@ class LokiApplication:
         self.initialization: Optional[Dict[str, Any]] = None
         self.services_started = False
         self.enable_interface = True
+        # When set, every data-bearing API route requires this bearer token.
+        # The engine daemon always sets it; `loki run` on a dev machine may not.
+        self.api_token: str = api_token or ""
+        # Set by the engine daemon: after a graceful shutdown the process exits.
+        self.exit_process_on_shutdown: bool = False
+        self.mode: str = "app"
+        self.allowed_origins: List[str] = list(allowed_origins or [])
         self._shutdown_lock = threading.Lock()
         self._shutdown_done = False
         self._event_forwarder_installed = False
@@ -319,7 +328,13 @@ class LokiApplication:
                 self.host, self.port = existing.host, existing.port
                 self.event_bus.publish("interface.ready", {"url": existing.url(), "early": True})
                 return existing
-            server = WebServer(self, host=self.host, port=self.port)
+            server = WebServer(
+                self,
+                host=self.host,
+                port=self.port,
+                api_token=self.api_token,
+                allowed_origins=self.allowed_origins,
+            )
             server.start()
             self.server = server
             self.host = server.host
@@ -411,7 +426,13 @@ class LokiApplication:
         if self.server is not None and self.server.status().get("running"):
             return True
         self.api = EarlyLokiAPI(self)
-        server = WebServer(self, host=self.host, port=self.port)
+        server = WebServer(
+            self,
+            host=self.host,
+            port=self.port,
+            api_token=self.api_token,
+            allowed_origins=self.allowed_origins,
+        )
         if not server.start():
             self.api = None
             return False
@@ -606,6 +627,22 @@ class LokiApplication:
         self.startup_report = None
         return self.initialize(first_run=False, deep=deep, live_inference=live_inference)
 
+    def _resource_snapshot(self, runtime_status: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Live memory/GPU/process numbers.  Never raises; unknown values are None."""
+        try:
+            from .resources import resource_snapshot
+
+            extra: List[int] = []
+            active = (runtime_status or {}).get("active") or {}
+            for key in ("pid", "runtime_pid", "child_pid"):
+                value = active.get(key)
+                if isinstance(value, int) and value > 0:
+                    extra.append(value)
+            return resource_snapshot(self.hardware, extra_pids=extra)
+        except Exception:  # pragma: no cover - monitoring must never break status
+            log.debug("resource sampling failed", exc_info=True)
+            return {"pressure": "unknown"}
+
     def status(self, include_models: bool = True) -> Dict[str, Any]:
         runtime_status = self.runtime.status() if self.runtime else {}
         discovery_report = self.discovery_engine.last_report if self.discovery_engine else None
@@ -618,6 +655,8 @@ class LokiApplication:
                 "codename": CODENAME,
                 "started_at": self.started_at,
                 "uptime_seconds": round(uptime, 1),
+                "pid": os.getpid(),
+                "token_required": bool(self.api_token),
                 "home": str(self.paths.root),
                 "first_run_completed": bool(self.config.get("first_run_completed", False)),
                 "operating_profile": self.config.operating_profile,
@@ -632,6 +671,7 @@ class LokiApplication:
                 "initialization": self.initialization,
             },
             "runtime": runtime_status,
+            "resources": self._resource_snapshot(runtime_status),
             "hardware": self.hardware.to_dict() if self.hardware else None,
             "hardware_summary": {
                 "os": self.hardware.os_name if self.hardware else "unknown",

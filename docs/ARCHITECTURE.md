@@ -1,7 +1,35 @@
 # LOKI architecture
 
-LOKI is a single Python process (plus the inference runtimes it supervises).
-Everything below is standard library only.
+LOKI is **two processes**: a headless *engine* (`python -m loki engine`) that owns
+all business logic, and a *client* — the native desktop window (`LOKI.exe`) or
+the terminal client (`loki.exe`) — that talks to it over a protected loopback
+API. The engine and the CLI are standard library only; the desktop window adds
+PySide6.
+
+```text
+        ┌────────────────────────┐        ┌───────────────────────────────┐
+        │  Desktop (PySide6)     │        │  CLI (loki.exe / python -m)   │
+        │  LOKI.exe              │        │  start/stop/status/models/…   │
+        │  views ← bridge ← ctl  │        │                               │
+        └───────────┬────────────┘        └───────────────┬───────────────┘
+                    │  HTTP + bearer token (127.0.0.1)    │
+                    └───────────────┬─────────────────────┘
+                                    ▼
+                   ┌──────────────────────────────────────┐
+                   │  Engine  (python -m loki engine)     │
+                   │  LokiApplication + Web API + services│
+                   │  providers · discovery · selection   │
+                   │  runtime · downloads · Guardian      │
+                   └──────────────────────────────────────┘
+```
+
+There is exactly **one engine per LOKI home**: a lock file (`run/engine.lock`)
+refuses a second instance (exit code `3`), and the endpoint file
+(`run/endpoint.json`, mode `0600`) publishes `{host, port, token, pid}`.
+The token is per-run (`secrets.token_urlsafe(32)`), passed to the engine through
+the environment — never on a command line — and required by every route except
+`/api/health` and `/api/boot`. Foreign `Origin` headers get `403`; a
+non-loopback `Host` header gets `400`; a missing/incorrect token gets `401`.
 
 ```text
 loki/
@@ -50,8 +78,49 @@ loki/
 │   ├── server.py       threaded HTTP server, SSE, RFC6455 WebSocket, static SPA
 │   ├── api.py          LokiAPI (~60 routes) + EarlyLokiAPI (boot phase)
 │   └── static/         index.html, styles.css, app.js (no build step, no CDN)
-└── cli/main.py         run/discover/models/select/chat/diagnostics/doctor/config
+├── instance.py         endpoint registry, engine lock, tokens, pid identity
+├── daemon.py           EngineDaemon + start/stop/restart helpers (detached spawn)
+├── client.py           EngineClient: the whole API surface, one method per route
+├── core/resources.py   live RAM/VRAM/process sampling (no invented numbers)
+├── download/           catalogue + consent-gated download jobs (catalog/manager)
+├── assets/             loki.ico, loki-512.png (window, tray, installer icon)
+├── desktop/
+│   ├── state.py        Qt-free state: StatusSnapshot, BootSnapshot, ChatLine
+│   ├── controller.py   Qt-free behaviour: connect/refresh/chat/tray/window policy
+│   ├── main.py         entry point, Qt detection, friendly "no Qt" message
+│   └── qt/             presentation only
+│       ├── app.py      create_application + DesktopShell (window + tray)
+│       ├── mainwindow.py  nav, header, status bar, boot overlay, close-to-tray
+│       ├── tray.py     Open LOKI · Status · Restart AI · Diagnostics · Exit
+│       ├── bridge.py   controller listener events → Qt signals (thread-safe)
+│       ├── theme.py    palette + stylesheet, status colours
+│       ├── icons.py    app icon (bundled .ico, painted fallback)
+│       ├── widgets.py  Card, Pill, StatTile, KeyValueList, StepList, BootPanel
+│       └── views/      chat, ai_system, memory, diagnostics, activity, settings
+└── cli/
+    ├── main.py         argument parser + in-process commands
+    ├── engine_commands.py  start/stop/restart/status/providers/models/download
+    ├── fallback.py     local probe used when no engine is running
+    ├── pathenv.py      PATH inspection/edit, launcher shims, refresh text
+    └── uninstall.py    uninstall plan/run (keeps user data by default)
 ```
+
+## The desktop/engine split
+
+* **No duplicated logic.** The window renders `StatusSnapshot`/`BootSnapshot`
+  values derived from engine payloads; every action (start, stop, load a model,
+  run diagnostics, download) is an API call made by `DesktopController`.
+* **Nothing runs on the UI thread.** `EngineBridge` re-emits controller listener
+  callbacks as Qt signals, so worker threads never touch widgets.
+* **Real progress only.** The boot overlay polls `/api/boot` and displays the
+  engine's own steps, weights and statuses (`done`/`failed`/`skipped`) including
+  the engine's error text. There is no animation and no synthetic percentage.
+* **Close means tray, by default.** `app.setQuitOnLastWindowClosed(False)` and
+  `controller.request_close()` decide between hiding to the tray and quitting;
+  the choice is persisted in `config/desktop.json`.
+* **Degradation is visible.** With no model the header reads "No AI model
+  active", AI SYSTEM explains why, and Chat still answers from the assistant's
+  degraded path (memory, tools, diagnostics keep working).
 
 ## Startup pipeline
 
@@ -144,6 +213,19 @@ target utilisation decays quickly, undershooting decays slowly.
 * **Interface** binds loopback by default, sets `nosniff`/`Referrer-Policy`/CSP
   headers, blocks path traversal in static serving, and never exposes API keys
   in status payloads.
+* **Local IPC is protected.** A per-run token is required on every route except
+  `/api/health` and `/api/boot`; cross-origin requests are rejected (`403`);
+  only loopback `Host` headers are accepted; the endpoint file is `0600`; the
+  token is inherited through the environment and never logged (only a 12-hex
+  `token_hint`).
+* **Downloads are validated and consent-gated.** HTTPS only, host allow-list, no
+  cross-host redirects, a hard byte cap, `.part` files plus SHA-256 verification
+  before the file is moved into place, and no download without an explicit
+  confirmation. Unverified sources are refused rather than trusted.
+* **Nothing unrelated is ever killed.** Stopping an engine requires pid identity
+  (endpoint + process check); runtime children are tracked in
+  `run/processes.json` with command-line identity checks. A zombie is treated as
+  dead, a reused PID is never signalled.
 
 ## Data model
 
@@ -152,9 +234,27 @@ SQLite schema v2: `conversations`, `messages`, `memory_items` (+ FTS5),
 `phone_messages`, `rea_runs`, `devices`. Migrations are additive and applied on
 open (`Database.migrate()`); WAL keeps readers from blocking the writer.
 
-## Why no dependencies
+## Why (almost) no dependencies
 
-The runtime relies on `http.server`, `urllib`, `sqlite3`, `subprocess`,
-`threading` and `hashlib`. That keeps installation trivial (a Python
-interpreter), removes supply-chain surface, and means the entire test suite runs
-offline.
+The engine, the CLI and the web interface rely only on `http.server`, `urllib`,
+`sqlite3`, `subprocess`, `threading` and `hashlib`. That keeps installation
+trivial, removes supply-chain surface, and means the whole engine test suite runs
+offline. The single optional dependency is **PySide6**, used only by the desktop
+window; without it, `loki` explains how to install it and `loki start`,
+`loki chat`, `loki status` and `loki run` keep working.
+
+## Windows packaging
+
+`packaging/windows/` contains the whole build:
+
+* `loki.spec` — PyInstaller, **one folder**, two executables (`LOKI.exe`
+  windowed, `loki.exe` console) sharing one copy of the package. One-folder is
+  required because the engine is re-launched as a separate process from the same
+  tree.
+* `loki.iss` — Inno Setup: per-user install (`PrivilegesRequired=lowest`), Start
+  Menu shortcut, optional desktop shortcut, optional HKCU PATH entry, graceful
+  engine stop on uninstall, and a data-removal question whose default is *keep*.
+* `build.ps1` — venv → tests → PyInstaller → frozen smoke test → installer.
+* `.github/workflows/windows.yml` — runs the suite on Windows, builds the
+  installer, performs a silent install, exercises the installed `loki` from a
+  fresh PATH, uninstalls silently and asserts the user data survived.
