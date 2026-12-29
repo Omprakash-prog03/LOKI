@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # LOKI launcher: runs the local checkout without installing anything.
 #
-#   ./bin/loki                 start LOKI (opens the browser)
-#   ./bin/loki --no-browser    start without opening a browser
+#   ./bin/loki                 open the LOKI desktop window (needs PySide6)
+#   ./bin/loki start           start the engine in the background
+#   ./bin/loki status          show what the engine is doing
+#   ./bin/loki run             engine + browser interface on 127.0.0.1:8765
 #   ./bin/loki doctor          check the installation
 #   ./bin/loki diagnostics     print the diagnostics report
 #

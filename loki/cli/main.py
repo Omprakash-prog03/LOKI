@@ -26,6 +26,19 @@ from ..runtime.supervisor import ProcessSupervisor
 from ..selection.selector import selection_preview
 from ..utils import human_bytes
 from ..version import CODENAME, __version__
+from .engine_commands import (
+    cmd_engine,
+    cmd_models_active,
+    cmd_models_download,
+    cmd_models_installed,
+    cmd_models_list,
+    cmd_models_select,
+    cmd_providers,
+    cmd_restart,
+    cmd_start,
+    cmd_status,
+    cmd_stop,
+)
 
 
 def _load_paths(args: argparse.Namespace):
@@ -374,7 +387,15 @@ def cmd_version(_args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="loki",
-        description="LOKI — universal AI discovery, model initialization and self-startup",
+        description=(
+            "LOKI — local AI discovery, model initialization and self-startup.\n"
+            "Run `loki` on its own to open the desktop application."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "exit codes: 0 ok · 1 error · 2 usage · 3 engine not running · "
+            "4 desktop needs Qt (install PySide6) · 5 not ready yet"
+        ),
     )
     parser.add_argument("--version", action="version", version=f"LOKI {__version__} ({CODENAME})")
     subparsers = parser.add_subparsers(dest="command")
@@ -383,34 +404,82 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument("--home", help="Override the LOKI data directory (default: OS specific)")
         sub.add_argument("--log-level", default=os.environ.get("LOKI_LOG_LEVEL", "INFO"))
 
-    run = subparsers.add_parser("run", help="Start LOKI (default)")
-    add_common(run)
-    run.add_argument("--host", default=None, help="Bind address (default 127.0.0.1)")
-    run.add_argument("--port", type=int, default=None, help="Port (default 8765)")
-    run.add_argument("--no-browser", action="store_true", help="Do not open a browser window")
-    run.add_argument("--no-interface", action="store_true", help="Run headless (no web interface)")
-    run.add_argument("--first-run", action="store_true", help="Force the full first-launch sequence")
-    run.add_argument("--no-first-run", action="store_true", help="Skip the full discovery scan")
-    run.add_argument("--deep", action="store_true", help="Force deep discovery")
-    run.add_argument("--no-deep", action="store_true", help="Skip deep discovery (fast startup)")
-    run.add_argument("--skip-inference", action="store_true", help="Do not run the live inference test")
-    run.set_defaults(func=cmd_run)
+    # -- lifecycle ----------------------------------------------------- #
+    engine = subparsers.add_parser("engine", help="Run the engine in the foreground (internal)")
+    add_common(engine)
+    engine.add_argument("--host", default="127.0.0.1")
+    engine.add_argument("--port", type=int, default=0)
+    engine.add_argument("--no-init", action="store_true", help="Bind the API without initializing a model")
+    engine.add_argument("--token", default=None, help="Access token (otherwise LOKI_ENGINE_TOKEN / a fresh one)")
+    engine.set_defaults(func=cmd_engine)
 
+    start = subparsers.add_parser("start", help="Start the engine in the background")
+    add_common(start)
+    start.add_argument("--port", type=int, default=0)
+    start.add_argument("--wait", type=float, default=90.0, help="Seconds to wait for readiness")
+    start.add_argument("--ui", action="store_true", help="Open the desktop window instead of a background engine")
+    start.add_argument("--json", action="store_true")
+    start.set_defaults(func=cmd_start)
+
+    stop = subparsers.add_parser("stop", help="Stop the engine")
+    add_common(stop)
+    stop.set_defaults(func=cmd_stop)
+
+    restart = subparsers.add_parser("restart", help="Restart the engine")
+    add_common(restart)
+    restart.add_argument("--wait", type=float, default=90.0)
+    restart.set_defaults(func=cmd_restart)
+
+    status = subparsers.add_parser("status", help="Show engine status")
+    add_common(status)
+    status.add_argument("--json", action="store_true")
+    status.set_defaults(func=cmd_status)
+
+    desktop = subparsers.add_parser("desktop", help="Open the desktop application")
+    add_common(desktop)
+    desktop.set_defaults(func=cmd_desktop)
+
+    # -- discovery ----------------------------------------------------- #
     discover = subparsers.add_parser("discover", help="Discover AI runtimes and models")
     add_common(discover)
     discover.add_argument("--json", action="store_true")
     discover.set_defaults(func=cmd_discover)
 
-    models = subparsers.add_parser("models", help="List models and the selection preview")
+    models = subparsers.add_parser("models", help="List models, show the active one, download one")
     add_common(models)
     models.add_argument("--json", action="store_true")
-    models.set_defaults(func=cmd_models)
+    models.set_defaults(func=cmd_models_list, models_command="list")
+    model_subs = models.add_subparsers(dest="models_command")
 
-    select = subparsers.add_parser("select", help="Initialize a specific model (provider::model)")
+    def add_models_sub(name: str, func, help_text: str) -> argparse.ArgumentParser:
+        sub = model_subs.add_parser(name, help=help_text)
+        add_common(sub)
+        sub.add_argument("--json", action="store_true")
+        sub.set_defaults(func=func, models_command=name)
+        return sub
+
+    add_models_sub("installed", cmd_models_installed, "Models present on this computer")
+    add_models_sub("active", cmd_models_active, "The model LOKI is currently using")
+    select_sub = add_models_sub("select", cmd_models_select, "Load a specific model (provider::model)")
+    select_sub.add_argument("key")
+    download_sub = add_models_sub("download", cmd_models_download, "Download a model after confirmation")
+    download_sub.add_argument("model_id", nargs="?", help="Model id from `loki models download --list`")
+    download_sub.add_argument("--list", action="store_true", help="Show models that fit this machine")
+    download_sub.add_argument("--yes", action="store_true", help="Allow the download without prompting")
+    download_sub.add_argument("--no-activate", action="store_true", help="Do not activate after verifying")
+    download_sub.add_argument("--timeout", type=float, default=7200.0)
+
+    select = subparsers.add_parser("select", help="Alias for `loki models select`")
     add_common(select)
     select.add_argument("key", help="Model key, e.g. ollama::llama3.2:3b")
     select.set_defaults(func=cmd_select)
 
+    providers = subparsers.add_parser("providers", help="List AI providers and their state")
+    add_common(providers)
+    providers.add_argument("--json", action="store_true")
+    providers.set_defaults(func=cmd_providers)
+
+    # -- diagnostics --------------------------------------------------- #
     chat = subparsers.add_parser("chat", help="Talk to LOKI in the terminal")
     add_common(chat)
     chat.set_defaults(func=cmd_chat)
@@ -425,10 +494,38 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(doctor)
     doctor.set_defaults(func=cmd_doctor)
 
+    # -- configuration / maintenance ------------------------------------ #
     config_cmd = subparsers.add_parser("config", help="Show or change configuration values")
     add_common(config_cmd)
     config_cmd.add_argument("--set", action="append", metavar="KEY=VALUE")
     config_cmd.set_defaults(func=cmd_config)
+
+    path_cmd = subparsers.add_parser("path", help="Show or add the CLI directory to PATH")
+    add_common(path_cmd)
+    path_cmd.add_argument("--add", action="store_true", help="Add the launcher directory to the user PATH")
+    path_cmd.add_argument("--yes", action="store_true", help="Confirm the PATH change (no prompt)")
+    path_cmd.set_defaults(func=cmd_path)
+
+    uninstall = subparsers.add_parser("uninstall", help="Remove LOKI (keeps your data by default)")
+    add_common(uninstall)
+    uninstall.add_argument("--yes", action="store_true", help="Confirm the uninstall")
+    uninstall.add_argument("--remove-data", action="store_true", help="Also delete conversations, settings and models")
+    uninstall.add_argument("--dry-run", action="store_true", help="Show what would be removed")
+    uninstall.set_defaults(func=cmd_uninstall)
+
+    # -- legacy / browser interface ------------------------------------- #
+    run = subparsers.add_parser("run", help="Start the engine in this terminal with the browser interface")
+    add_common(run)
+    run.add_argument("--host", default=None, help="Bind address (default 127.0.0.1)")
+    run.add_argument("--port", type=int, default=None, help="Port (default 8765)")
+    run.add_argument("--no-browser", action="store_true", help="Do not open a browser window")
+    run.add_argument("--no-interface", action="store_true", help="Run headless (no web interface)")
+    run.add_argument("--first-run", action="store_true", help="Force the full first-launch sequence")
+    run.add_argument("--no-first-run", action="store_true", help="Skip the full discovery scan")
+    run.add_argument("--deep", action="store_true", help="Force deep discovery")
+    run.add_argument("--no-deep", action="store_true", help="Skip deep discovery (fast startup)")
+    run.add_argument("--skip-inference", action="store_true", help="Do not run the live inference test")
+    run.set_defaults(func=cmd_run)
 
     version = subparsers.add_parser("version", help="Print the LOKI version")
     add_common(version)
@@ -436,12 +533,107 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+BARE_LOKI_HELP = """\
+LOKI is a desktop application. Run `loki` with no arguments to open it.
+
+  loki start            start the engine in the background
+  loki status           show what the engine is doing
+  loki models           list models
+  loki doctor           check this installation
+  loki run              start the engine with the browser interface
+"""
+
+
+def cmd_desktop(args: argparse.Namespace) -> int:
+    from ..desktop.main import main as desktop_main
+
+    return int(desktop_main([]))
+
+
+def cmd_path(args: argparse.Namespace) -> int:
+    from .engine_commands import EXIT_OK
+    from .pathenv import add_to_path, default_launcher_dir, path_state, refresh_instruction
+
+    directory = default_launcher_dir()
+    state = path_state(directory)
+    print(f"CLI directory   {directory} ({'exists' if state['exists'] else 'missing'})")
+    print(f"on this PATH    {'yes' if state['on_current_path'] else 'no'}")
+    print(f"persisted       {state['persisted'] if state['persisted'] is not None else 'unknown'}")
+    print(f"loki resolves   {state['file_on_path'] or 'not found'}")
+    if not args.add:
+        if state["hint"]:
+            print(f"\n{state['hint']}")
+        return EXIT_OK
+    confirm = bool(args.yes)
+    if not confirm:
+        if not sys.stdin.isatty():
+            print("\nRefusing to change PATH without confirmation. Re-run with `--yes`.", file=sys.stderr)
+            return 2
+        answer = input(f"\nAdd {directory} to your user PATH? [y/N] ").strip().lower()
+        confirm = answer in {"y", "yes"}
+    if not confirm:
+        print("Nothing changed.")
+        return EXIT_OK
+    result = add_to_path(directory, confirm=True)
+    if result.get("already_present"):
+        print(f"{directory} is already on the user PATH.")
+        return EXIT_OK
+    print(f"Added {directory} to the user PATH.")
+    print(refresh_instruction(directory))
+    return EXIT_OK
+
+
+def cmd_uninstall(args: argparse.Namespace) -> int:
+    from . import uninstall as uninstall_module
+    from .engine_commands import EXIT_OK, EXIT_USAGE
+
+    paths = _load_paths(args)
+    remove_data = bool(args.remove_data)
+    if args.dry_run:
+        uninstall_module.run(paths, confirm=False, remove_data=remove_data, dry_run=True)
+        return EXIT_OK
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print("Refusing to uninstall without confirmation. Re-run with `--yes`.", file=sys.stderr)
+            return EXIT_USAGE
+        warning = (
+            "This removes LOKI from this computer.\n"
+            "Your conversations, settings and models are KEPT unless you also pass --remove-data."
+        )
+        if remove_data:
+            warning = "This removes LOKI AND deletes all LOKI data (conversations, memories, settings, models)."
+        print(warning)
+        answer = input("Continue? [y/N] ").strip().lower()
+        if answer not in {"y", "yes"}:
+            print("Cancelled — nothing was removed.")
+            return EXIT_OK
+    result = uninstall_module.run(paths, confirm=True, remove_data=remove_data)
+    if result.get("data_preserved"):
+        print(f"\nYour data is still in {paths.root}. Delete it later with: loki uninstall --remove-data")
+    return EXIT_OK
+
+
+def _launch_desktop(argv: Optional[List[str]]) -> int:
+    from ..desktop.main import main as desktop_main
+
+    return int(desktop_main(list(argv or [])))
+
+
 def main(argv: Optional[List[str]] = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
     args = parser.parse_args(argv)
     if not getattr(args, "command", None):
-        # `loki` with no arguments behaves like `loki run`.
-        args = parser.parse_args(["run", *(argv or [])])
+        # `loki` on its own opens the desktop application.  If Qt is missing we
+        # explain the alternatives instead of printing a traceback.
+        from ..desktop.main import QT_MISSING_HELP, _qt_available
+
+        ok, _detail = _qt_available()
+        if ok:
+            return _launch_desktop(argv)
+        print(BARE_LOKI_HELP, file=sys.stderr)
+        print(QT_MISSING_HELP, file=sys.stderr)
+        return 4
     try:
         return int(args.func(args) or 0)
     except KeyboardInterrupt:  # pragma: no cover

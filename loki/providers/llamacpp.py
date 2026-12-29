@@ -91,11 +91,21 @@ class LlamaCppAdapter(OpenAICompatibleAdapter):
 
     def model_roots(self) -> List[str]:
         roots: List[str] = []
+        try:
+            self.paths.models_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:  # pragma: no cover - read-only data dir
+            pass
         configured = self.settings.get("model_dirs") or []
         if isinstance(configured, str):
             configured = [configured]
         for entry in list(configured) + list(self.config.get("discovery.extra_model_dirs", []) or []):
             roots.append(str(Path(str(entry)).expanduser()))
+        # Models LOKI downloaded itself live in the LOKI data directory, which
+        # is not a conventional llama.cpp location.
+        try:
+            roots.append(str(self.paths.models_dir))
+        except Exception:  # pragma: no cover - paths are always present
+            pass
         roots.extend(default_model_dirs())
         deduped: List[str] = []
         for root in roots:

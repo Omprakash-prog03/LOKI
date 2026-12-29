@@ -73,6 +73,32 @@ class LokiPaths:
         return self.data_dir / "loki.db"
 
     @property
+    def endpoint_file(self) -> Path:
+        """Where a running engine publishes its loopback port and access token."""
+        return self.run_dir / "endpoint.json"
+
+    @property
+    def engine_lock_file(self) -> Path:
+        return self.run_dir / "engine.lock"
+
+    @property
+    def engine_log_file(self) -> Path:
+        return self.log_dir / "engine.log"
+
+    @property
+    def desktop_state_file(self) -> Path:
+        return self.config_dir / "desktop.json"
+
+    @property
+    def models_dir(self) -> Path:
+        """Where LOKI stores weights it downloaded itself (llama.cpp GGUFs)."""
+        return self.data_dir / "models"
+
+    @property
+    def downloads_dir(self) -> Path:
+        return self.data_dir / "downloads"
+
+    @property
     def supervisor_file(self) -> Path:
         return self.run_dir / "processes.json"
 

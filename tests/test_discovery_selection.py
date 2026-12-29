@@ -178,6 +178,27 @@ class CompatibilityTests(unittest.TestCase):
         self.assertIsNotNone(large)
         self.assertGreater(small or 0, large or 0)
 
+    def test_insufficient_vram_means_no_gpu_offload(self) -> None:
+        # A GPU is present but too small: the model must not be treated as
+        # GPU-resident, and the reason must still be actionable.
+        fit = evaluate_fit(model(size=14 * 1024**3, params=13.0), hardware(ram_gb=64, vram_gb=8))
+        self.assertTrue(fit.fits, "it still fits in system RAM")
+        self.assertFalse(fit.in_vram, "8 GB of VRAM cannot hold a 14 GB model")
+        slow = estimate_tokens_per_second(
+            model(params=13.0, size=14 * 1024**3), hardware(ram_gb=64, vram_gb=8)
+        )
+        fast = estimate_tokens_per_second(
+            model(params=13.0, size=14 * 1024**3), hardware(ram_gb=64, vram_gb=24)
+        )
+        self.assertLess(slow or 0, fast or 0)
+
+    def test_too_large_for_ram_is_reported_with_the_real_numbers(self) -> None:
+        profile = hardware(ram_gb=8, vram_gb=0)
+        fit = evaluate_fit(model(size=30 * 1024**3, params=34.0), profile)
+        self.assertFalse(fit.fits)
+        self.assertIn("budget", fit.reason)
+        self.assertGreater(fit.required_bytes or 0, fit.budget_bytes)
+
     def test_explain_is_json_friendly(self) -> None:
         payload = explain(model(), hardware())
         for key in ("required_gb", "budget_gb", "utilization", "fits", "in_vram", "reason"):

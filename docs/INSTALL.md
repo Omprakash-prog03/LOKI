@@ -1,21 +1,54 @@
 # Installing LOKI
 
-LOKI is one Python package with no third-party dependencies. There are three
-supported ways to get it running; all of them leave your existing AI runtimes
-and models exactly where they are.
+LOKI is a desktop application with a headless engine. The engine and CLI are a
+single Python package with no third-party dependencies; the native window needs
+PySide6 (bundled by the Windows installer). Every install method leaves your
+existing AI runtimes and models exactly where they are.
+
+| You want | Use |
+|---|---|
+| The Windows desktop app | [section 0](#0-windows-installer-loki-setupexe) — `LOKI-Setup.exe` |
+| To try it without installing | [section 1](#1-run-from-a-checkout-no-installation) |
+| A normal Linux/macOS install | [section 2](#2-installer-script-recommended-for-end-users) |
+| A wheel / package | [section 3](#3-build-a-package--wheel-for-distribution) |
+
+---
+
+## 0. Windows installer (`LOKI-Setup.exe`)
+
+```powershell
+LOKI-Setup.exe
+```
+
+Per-user install into `%LOCALAPPDATA%\Programs\LOKI`, Start Menu shortcut,
+optional desktop shortcut, optional PATH entry for the CLI, uninstaller that
+keeps your data by default. Build it yourself with
+`pwsh -File packaging\windows\build.ps1`.
+
+Full details, including how to refresh PATH in an already-open terminal:
+[docs/WINDOWS.md](WINDOWS.md).
 
 ---
 
 ## 1. Run from a checkout (no installation)
 
 ```bash
-./bin/loki            # Linux/macOS
+./bin/loki            # Linux/macOS — opens the desktop window
 bin\loki.cmd          # Windows
 ```
 
 The launcher finds a Python 3.9+ interpreter, adds the checkout to
 `PYTHONPATH` and runs `python -m loki`. Nothing is written outside
 `$LOKI_HOME`. Use this if you just want to try LOKI or you are developing it.
+
+The window needs Qt:
+
+```bash
+pip install -e ".[desktop]"    # PySide6
+```
+
+Without it, `loki` prints the install command and the alternatives
+(`loki start`, `loki chat`, `loki status`, `loki run`) keep working.
 
 ---
 

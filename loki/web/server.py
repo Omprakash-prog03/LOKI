@@ -20,6 +20,14 @@ from ..logging_setup import get_logger
 from ..services.websocket import OP_TEXT, WebSocketClosed, upgrade_connection
 from ..utils import find_free_port
 from .api import LokiAPI
+from .auth import (
+    cors_origin,
+    extract_token,
+    host_allowed,
+    origin_allowed,
+    requires_token,
+)
+from ..instance import tokens_match
 
 log = get_logger("web.server")
 
@@ -40,8 +48,17 @@ class LokiHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address: Tuple[str, int], handler: Any, app: Any) -> None:
+    def __init__(
+        self,
+        address: Tuple[str, int],
+        handler: Any,
+        app: Any,
+        api_token: Optional[str] = None,
+        allowed_origins: Optional[Tuple[str, ...]] = None,
+    ) -> None:
         self.app = app
+        self.api_token = api_token or ""
+        self.allowed_origins = tuple(allowed_origins or ())
         super().__init__(address, handler)
 
     def handle_error(self, request, client_address) -> None:  # pragma: no cover - noisy sockets
@@ -77,9 +94,17 @@ class LokiRequestHandler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------ #
     def _cors_headers(self) -> None:
-        self.send_header("Access-Control-Allow-Origin", "*")
+        """Echo the calling origin when it is allowed; never send a wildcard."""
+        server = self.server
+        origin = self.headers.get("Origin") if self.headers else None
+        allowed = cors_origin(origin, getattr(server, "allowed_origins", ()))
+        if allowed:
+            self.send_header("Access-Control-Allow-Origin", allowed)
+            self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header(
+            "Access-Control-Allow-Headers", "Content-Type, Authorization, X-Loki-Token"
+        )
 
     def _security_headers(self) -> None:
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -90,11 +115,42 @@ class LokiRequestHandler(BaseHTTPRequestHandler):
             "script-src 'self'; connect-src 'self' ws: wss:; frame-ancestors *",
         )
 
+    def _deny(self, status: HTTPStatus, message: str) -> None:
+        self._send_json(status, {"ok": False, "error": message})
+
+    def _check_access(self, path: str, method: str, query: Dict[str, list]) -> bool:
+        """Apply the loopback access policy.  Returns False when already answered."""
+        server = self.server
+        allowlist = getattr(server, "allowed_origins", ())
+        origin = self.headers.get("Origin") if self.headers else None
+        if method != "OPTIONS" and not origin_allowed(origin, allowlist):
+            log.warning("Blocked cross-origin request from %r to %s", origin, path)
+            self._deny(HTTPStatus.FORBIDDEN, "cross-origin requests are not allowed")
+            return False
+        token = getattr(server, "api_token", "") or ""
+        if token and path.startswith("/api") and not host_allowed(
+            self.headers.get("Host") if self.headers else None, allowlist
+        ):
+            self._deny(HTTPStatus.FORBIDDEN, "invalid Host header")
+            return False
+        if token and requires_token(path):
+            provided = extract_token(self.headers, query) if self.headers else ""
+            if not tokens_match(token, provided):
+                self._deny(
+                    HTTPStatus.UNAUTHORIZED,
+                    "missing or invalid access token (start the engine through `loki`)",
+                )
+                return False
+        return True
+
     def _dispatch(self, method: str) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
         api: LokiAPI = self.server.app.api  # type: ignore[attr-defined]
+
+        if not self._check_access(path, method, query):
+            return
 
         if path in ("/ws", "/ws/phone"):
             self._handle_websocket(path, query)
@@ -309,8 +365,17 @@ class LokiRequestHandler(BaseHTTPRequestHandler):
 class WebServer:
     """Owns the HTTP server thread."""
 
-    def __init__(self, app: Any, host: str = "127.0.0.1", port: int = 8765) -> None:
+    def __init__(
+        self,
+        app: Any,
+        host: str = "127.0.0.1",
+        port: int = 8765,
+        api_token: Optional[str] = None,
+        allowed_origins: Optional[Tuple[str, ...]] = None,
+    ) -> None:
         self.app = app
+        self.api_token = api_token or ""
+        self.allowed_origins = tuple(allowed_origins or ())
         self.requested_host = host
         self.requested_port = int(port)
         self.host = host
@@ -331,7 +396,13 @@ class WebServer:
         last_error: Optional[Exception] = None
         for candidate in dict.fromkeys(attempts):
             try:
-                httpd = LokiHTTPServer((self.requested_host, int(candidate)), LokiRequestHandler, self.app)
+                httpd = LokiHTTPServer(
+                    (self.requested_host, int(candidate)),
+                    LokiRequestHandler,
+                    self.app,
+                    api_token=self.api_token,
+                    allowed_origins=self.allowed_origins,
+                )
             except OSError as exc:
                 last_error = exc
                 log.warning("Could not bind %s:%s (%s)", self.requested_host, candidate, exc)
@@ -382,6 +453,7 @@ class WebServer:
             "port": self.port,
             "url": f"http://{self.host}:{self.port}",
             "started_at": self.started_at,
+            "token_required": bool(self.api_token),
         }
 
     def url(self, browser_host: str = "127.0.0.1") -> str:
